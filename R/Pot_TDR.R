@@ -165,7 +165,7 @@ hum_study_comp
 ###2.1 Humidity####
 #testing if species is a significant part of model:
 #
-m_HumTDRp<-lmer(Humidity_percent ~ Salt*Biochar*Sp+(1|Date_vis)+(1|ID)+(1|Block), data=TDRpot_2025, REML = TRUE)
+m_HumTDRp<-lmer(Humidity_percent ~ Salt*Biochar*Date+(1|Sp)+(1|ID)+(1|Block), data=TDRpot_2025, REML = TRUE)
 plot(m_HumTDRp) #no transformation needed
 
 Anova_Soil_Humidity<-anova(m_HumTDRp, type = 3)
@@ -179,15 +179,15 @@ qqnorm(ranef(m_HumTDRp)$Block[,1]); qqline(ranef(m_HumTDRp)$Block[,1])
 
 #pairwise comparisons for the timeline model
 salt_mtdrh<-emmeans(m_HumTDRp, pairwise~Salt, adjust="tukey", type="response")
-Sp_mtdrh<-emmeans(m_HumTDRp, pairwise~Sp, adjust="tukey", type="response")
-Salt_Sp_mtdrh<-emmeans(m_HumTDRp, pairwise~Salt|Sp, adjust="tukey", type="response")
-Sp_Salt_mtdrh<-emmeans(m_HumTDRp, pairwise~Sp|Salt, adjust="tukey", type="response")
+Date_mtdrh<-emmeans(m_HumTDRp, pairwise~Date, adjust="tukey", type="response")
+Salt_date_mtdrh<-emmeans(m_HumTDRp, pairwise~Salt|Date, adjust="tukey", type="response")
+Biochar_date_mtdrh<-emmeans(m_HumTDRp, pairwise~Biochar|Date, adjust="tukey", type="response")
 
 
 salt_mtdrh
-Sp_mtdrh
-Sp_Salt_mtdrh
-Salt_Sp_mtdrh
+Date_mtdrh
+Salt_date_mtdrh
+Biochar_date_mtdrh
 ###2.2_Conductivity####
 #testing if species is a significant part of model:
 #
@@ -200,35 +200,35 @@ Anova_Soil_Conductivity
 
 
 plot(residuals(m_ConTDRp))
-qqnorm(ranef(m_ConTDRp)$Date_vis[,1]); qqline(ranef(m_ConTDRp)$Date_vis[,1])
-qqnorm(ranef(m_ConTDRp)$Block[,1]); qqline(ranef(m_ConTDRp)$Block[,1])
+qqnorm(ranef(m_ConTDRp)$Sp[,1]); qqline(ranef(m_ConTDRp)$Sp[,1])
+#qqnorm(ranef(m_ConTDRp)$Block[,1]); qqline(ranef(m_ConTDRp)$Block[,1]) #block caused model to be singular
 
 #pairwise comparisons for the timeline model
 salt_mtdrc<-emmeans(m_ConTDRp, pairwise~Salt, adjust="tukey", type="response")
-Sp_mtdrc<-emmeans(m_ConTDRp, pairwise~Sp, adjust="tukey", type="response")
+Date_mtdrc<-emmeans(m_ConTDRp, pairwise~Date, adjust="tukey", type="response")
 Biochar_mtdrc<-emmeans(m_ConTDRp, pairwise~Biochar, adjust="tukey", type="response")
-Salt_Sp_mtdrc<-emmeans(m_ConTDRp, pairwise~Salt|Sp, adjust="tukey", type="response")
-Sp_Salt_mtdrc<-emmeans(m_ConTDRp, pairwise~Sp|Salt, adjust="tukey", type="response")
+Salt_Date_mtdrc<-emmeans(m_ConTDRp, pairwise~Salt|Date, adjust="tukey", type="response")
+#Sp_Salt_mtdrc<-emmeans(m_ConTDRp, pairwise~Sp|Salt, adjust="tukey", type="response")
 
 
 salt_mtdrc
 Biochar_mtdrc
-Sp_mtdrc
-Sp_Salt_mtdrc
-Salt_Sp_mtdrc
+Date_mtdrc
+Salt_Date_mtdrc
 ###
 
 ###improved salt models^\
 
 
-m_F  <- lmer(log(Conductivity_mS.cm) ~ log(Humidity_percent) + Salt*Biochar*Date + (1|Sp),
+m_F  <- lm(log(Conductivity_mS.cm) ~ log(Humidity_percent) + Salt*Biochar*Date*Sp,
              data = TDRpot_2025, REML = FALSE)
+summary(m_F)
 m_F2 <- lmer(log(Conductivity_mS.cm) ~ log(Humidity_percent) + Salt*Date + Biochar + (1|Sp),
              data = TDRpot_2025, REML = FALSE)
 emmeans(m_F2, pairwise ~ Salt | Date, adjust = "tukey")   # salt differences on each date
 emmeans(m_F2, pairwise ~ Date | Salt, adjust = "tukey")   # change over time within each salt level
 anova(m_F2, m_F)      # LRT: do the extra Biochar interactions improve fit? no
-AIC(m_F, m_F2)
+AIC(m_F, m_F2, m_ConTDRp)
 #models seperated by species
 ##3. Models per species: ----
 ###3.1 Humidity loop####
@@ -339,13 +339,12 @@ anova_tbl$'Pr(>F)' <- ifelse(is.na(anova_tbl$`Pr(>F)`),
 
 #4. Plots####
 ###4.1 conductivity per species####
-ggplot(TDRpot_2025, aes(Date_vis, Conductivity_mS.cm, colour = Salt, fill = Salt)) +
+ggplot(TDRpot_2025, aes(Date_vis, Conductivity_mS.cm, colour = Salt, fill = Salt, shape = Biochar)) +
   geom_vline(xintercept = fert_date, linetype = "dashed") +
   geom_point(alpha = 0.25, size = 1,
              position = position_jitter(width = 0.8, height = 0)) +
   stat_summary(fun.data = mean_se, geom = "ribbon", alpha = 0.2, colour = NA) +
   stat_summary(fun = mean, geom = "line", linewidth = 0.8) +
-  facet_wrap(~ Sp, scales = "fixed") +
   scale_colour_manual(values = trt_colsp, breaks = trt_levelsp) +
   scale_fill_manual(values = trt_colsp, breaks = trt_levelsp) +
   scale_y_log10() +
@@ -362,7 +361,7 @@ ggplot(emm, aes(Salt, response, colour = Salt, shape = Biochar)) +
 ggplot(TDRpot_2025, aes(Humidity_percent, Conductivity_mS.cm,
                         colour = Salt, shape = Biochar)) +
   geom_point(alpha = 0.5, size = 1.8) +
-  facet_wrap(~ Sp) +
+  facet_wrap(~ Biochar) +
   scale_colour_manual(values = trt_colsp, breaks = trt_levelsp) +
   scale_shape_manual(values = 0:2) +
   scale_y_log10() +
