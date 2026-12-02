@@ -14,7 +14,6 @@
 
 # 1. Set up---------------------------------------
 ##prep data and libraries####
-library(dplyr)
 library(emmeans)
 library(multcomp)
 library(multcompView)
@@ -28,6 +27,12 @@ library(patchwork)
 library(here)
 library(glmmTMB)
 library(readr)
+library(lubridate)
+library(purrr)
+library(readxl)
+library(tidyverse)
+library(lme4)
+library(tidyr)
 
 project_root <- here::here()
 data_dir <- file.path(project_root, "data", "raw")
@@ -45,6 +50,7 @@ TDRpot_2025 <- TDRpot_2025 |>
     Species_latin = factor(trimws(Species_latin)),
     Sp = substr(as.character(CODE2), 1, 3),
     Sp = gsub("-", "", Sp, fixed = TRUE),
+    Sp = as.factor(Sp),
     Salt = as.factor(recode_values(Salinity,
                                    "N" ~ "None",
                                    "L" ~ "Low",
@@ -56,31 +62,244 @@ TDRpot_2025 <- TDRpot_2025 |>
     CODE2 = as.factor(CODE2),
     ID = paste0(CODE2, " ", Block),
     Date = as.factor(Date),
-    Conductivity_mS.cm<-as.factor(Conductivity_mS.cm),
-    Humidity_percent<-as.factor(Humidity_percent))
+    Conductivity_mS.cm = as.numeric(Conductivity_mS.cm),
+    Humidity_percent = as.numeric(Humidity_percent))
+
+##2. Models per species####
+###2.1 Humidity per species####
+
+#set up
+sp_list <- split(TDRpot_2025, droplevels(TDRpot_2025$Sp))
+rhs<-"Salt*Biochar*Date"
+humidity_models<-list()
+alpha<-0.1
+
+#loop
+for (sp in names(sp_list)){
+  cat("n\n################################\n")
+  cat("Species:", sp, "\n")
+  cat("################################\n")
+  
+  sp_dat<-sp_list[[sp]]
+  
+  f <- as.formula(paste0("Humidity_percent ~ ", rhs, "+(1|Block) +(1|ID)+(1|Block:Salt)+(1|Block:Date)+(1|Block:Biochar)"))
+  m<-lmer(f, data = sp_dat, REML = TRUE)
+  humidity_models[[sp]]<-m
+  a<-anova(m, type = 3)
+  print(a)
+  p<-setNames(a[["Pr(>F)"]], rownames(a))
+  names(p)<-rownames(a)
+  is_sig<-function(term) isTRUE(unname(p[term])<alpha)
+  
+  
+  if (is_sig("Salt"))         show_emm(m, ~ Salt,           "Salt")
+  if (is_sig("Biochar"))      show_emm(m, ~ Biochar,        "Biochar")
+  if (is_sig("Salt:Biochar")) {
+    show_emm(m, ~ Salt | Biochar, "Salt | Biochar")
+    show_emm(m, ~ Biochar | Salt, "Biochar | Salt")
+  }
+  if (is_sig("Date"))         show_emm(m, ~ Salt,           "Salt")
+  if (is_sig("Salt:Date"))      {
+    show_emm(m, ~ Date | Salt, "Salt | Biochar")
+    show_emm(m, ~ Salt | Date, "Biochar | Salt")
+  }
+  if (is_sig("Biochar:Date")) {
+    show_emm(m, ~ Date | Biochar, "Salt | Biochar")
+    show_emm(m, ~ Biochar | Date, "Biochar | Salt")
+  }
+  if(!any(sapply(c("Salt", "Biochar", "Salt:Biochar", "Salt:Date", "Biochar:Date", "Date", "Salt:Biochar:Date"), is_sig)))
+    cat("\n(no term significant at p <", alpha, "-emmeans skipped)\n")
+}
+
+for(sp in names(humidity_models)){
+  a<-anova(humidity_models[[sp]], type = 3)
+  sig<- !is.na(a[["Pr(>F)"]]) & a[["Pr(>F)"]] < alpha
+  if (any(sig)) {
+    cat("\n--- ANOVA (Type III, Satterthwaite):", sp, "---\n")
+    print(a[sig, ])
+  }
+}
+
+#looking at residuals
+pdf("humidity_residuals.pdf", width = 8.5, height = 11)
+for (sp in names(humidity_models)) {
+  m <- humidity_models[[sp]]
+  d <- model.frame(m)
+  d$fit  <- fitted(m)
+  d$sres <- resid(m, scaled = TRUE)
+  
+  op <- par(mfrow = c(3, 2), oma = c(0, 0, 3, 0))
+  plot(d$fit, d$sres, xlab = "Fitted", ylab = "Scaled residuals",
+       main = "Residuals vs fitted"); abline(h = 0, lty = 2)
+  qqnorm(d$sres, main = "Normal Q-Q"); qqline(d$sres)
+  hist(d$sres, breaks = 20, main = "Residual histogram", xlab = "Scaled residuals")
+  for (v in intersect(c("Salt", "Biochar", "Block"), names(d)))
+    boxplot(sres ~ d[[v]], data = d, main = paste("Residuals by", v),
+            xlab = v, ylab = "Scaled residuals")
+  sw <- shapiro.test(d$sres)
+  mtext(sprintf("%s  |  Shapiro-Wilk W = %.3f, p = %.3g", sp, sw$statistic, sw$p.value),
+        outer = TRUE, font = 2)
+  par(op)
+}
+dev.off()
+
+###2.2 Conductivity per species ####
+
+#set up
+sp_list <- split(TDRpot_2025, droplevels(TDRpot_2025$Sp))
+rhs<-"Salt*Biochar*Date"
+conductivity_models<-list()
+alpha<-0.1
+
+#loop
+for (sp in names(sp_list)){
+  cat("n\n################################\n")
+  cat("Species:", sp, "\n")
+  cat("################################\n")
+  
+  sp_dat<-sp_list[[sp]]
+
+  f <- as.formula(paste0("log(Conductivity_mS.cm) ~ Humidity_percent + ", rhs, "+(1|Block) +(1|ID)+(1|Block:Salt)+(1|Block:Date)+(1|Block:Biochar)"))
+  m<-lmer(f, data = sp_dat, REML = TRUE)
+  conductivity_models[[sp]]<-m
+  a<-anova(m, type = 3)
+  print(a)
+  p<-setNames(a[["Pr(>F)"]], rownames(a))
+  names(p)<-rownames(a)
+  is_sig<-function(term) isTRUE(unname(p[term])<alpha)
+  
+  
+  if (is_sig("Salt"))         show_emm(m, ~ Salt,           "Salt")
+  if (is_sig("Biochar"))      show_emm(m, ~ Biochar,        "Biochar")
+  if (is_sig("Salt:Biochar")) {
+    show_emm(m, ~ Salt | Biochar, "Salt | Biochar")
+    show_emm(m, ~ Biochar | Salt, "Biochar | Salt")
+  }
+  if (is_sig("Date"))         show_emm(m, ~ Salt,           "Salt")
+  if (is_sig("Salt:Date"))      {
+    show_emm(m, ~ Date | Salt, "Salt | Biochar")
+    show_emm(m, ~ Salt | Date, "Biochar | Salt")
+  }
+  if (is_sig("Biochar:Date")) {
+    show_emm(m, ~ Date | Biochar, "Salt | Biochar")
+    show_emm(m, ~ Biochar | Date, "Biochar | Salt")
+  }
+  if(!any(sapply(c("Salt", "Biochar", "Salt:Biochar", "Salt:Date", "Biochar:Date", "Date", "Salt:Biochar:Date"), is_sig)))
+    cat("\n(no term significant at p <", alpha, "-emmeans skipped)\n")
+}
+
+for(sp in names(conductivity_models)){
+  a<-anova(conductivity_models[[sp]], type = 3)
+  sig<- !is.na(a[["Pr(>F)"]]) & a[["Pr(>F)"]] < alpha
+  if (any(sig)) {
+    cat("\n--- ANOVA (Type III, Satterthwaite):", sp, "---\n")
+    print(a[sig, ])
+  }
+}
+
+#looking at residuals
+pdf("conductivity_residuals.pdf", width = 8.5, height = 11)
+for (sp in names(conductivity_models)) {
+  m <- conductivity_models[[sp]]
+  d <- model.frame(m)
+  d$fit  <- fitted(m)
+  d$sres <- resid(m, scaled = TRUE)
+  
+  op <- par(mfrow = c(3, 2), oma = c(0, 0, 3, 0))
+  plot(d$fit, d$sres, xlab = "Fitted", ylab = "Scaled residuals",
+       main = "Residuals vs fitted"); abline(h = 0, lty = 2)
+  qqnorm(d$sres, main = "Normal Q-Q"); qqline(d$sres)
+  hist(d$sres, breaks = 20, main = "Residual histogram", xlab = "Scaled residuals")
+  for (v in intersect(c("Salt", "Biochar", "Block"), names(d)))
+    boxplot(sres ~ d[[v]], data = d, main = paste("Residuals by", v),
+            xlab = v, ylab = "Scaled residuals")
+  sw <- shapiro.test(d$sres)
+  mtext(sprintf("%s  |  Shapiro-Wilk W = %.3f, p = %.3g", sp, sw$statistic, sw$p.value),
+        outer = TRUE, font = 2)
+  par(op)
+}
+dev.off()
 
 
-####Visualizing dataset####
+##3 Models-old: global version: Conductivity with Humidity as a cofactor####
+###3.1 Humidity####
+#testing if species is a significant part of model:
+#
+m_HumTDRp<-lmer(Humidity_percent ~ Salt*Biochar*Date*Sp+(1|ID)+(1|Block)+(1|Block:Salt)+(1|Block:Date)+(1|Block:Biochar)+(1|Block:Sp), data=TDRpot_2025, REML = TRUE)
+plot(m_HumTDRp) #no transformation needed
+
+Anova_Soil_Humidity<-anova(m_HumTDRp, type = 3)
+Anova_Soil_Humidity
+#species is significant therefore seperate by species
+
+
+plot(residuals(m_HumTDRp))
+qqnorm(ranef(m_HumTDRp)$Date_vis[,1]); qqline(ranef(m_HumTDRp)$Date_vis[,1])
+qqnorm(ranef(m_HumTDRp)$Block[,1]); qqline(ranef(m_HumTDRp)$Block[,1])
+
+#pairwise comparisons for the timeline model
+salt_mtdrh<-emmeans(m_HumTDRp, pairwise~Salt, adjust="tukey", type="response")
+Date_mtdrh<-emmeans(m_HumTDRp, pairwise~Date, adjust="tukey", type="response")
+Salt_date_mtdrh<-emmeans(m_HumTDRp, pairwise~Salt|Date, adjust="tukey", type="response")
+Biochar_date_mtdrh<-emmeans(m_HumTDRp, pairwise~Biochar|Date, adjust="tukey", type="response")
+
+
+salt_mtdrh
+Date_mtdrh
+Salt_date_mtdrh
+Biochar_date_mtdrh
+
+###3.2_Conductivity####
+#testing if species is a significant part of model:
+
+m_ConTDRp<-lmer(log(Conductivity_mS.cm) ~Humidity_percent + Salt*Biochar*Date*Sp+(1|ID)+(1|Block)+(1|Block:Salt)+(1|Block:Date)+(1|Block:Biochar)+(1|Block:Sp),
+                data = TDRpot_2025, REML = TRUE)
+plot(m_ConTDRp) #no transformation needed
+
+Anova_Soil_Conductivity<-anova(m_ConTDRp, type = 3)
+Anova_Soil_Conductivity
+#species is significant therefore seperate by species
+
+
+plot(residuals(m_ConTDRp))
+qqnorm(ranef(m_ConTDRp)$Sp[,1]); qqline(ranef(m_ConTDRp)$Sp[,1])
+#qqnorm(ranef(m_ConTDRp)$Block[,1]); qqline(ranef(m_ConTDRp)$Block[,1]) #block caused model to be singular
+
+#pairwise comparisons for the timeline model
+salt_mtdrc<-emmeans(m_ConTDRp, pairwise~Salt, adjust="tukey", type="response")
+Date_mtdrc<-emmeans(m_ConTDRp, pairwise~Date, adjust="tukey", type="response")
+sp_mtdrc<-emmeans(m_ConTDRp, pairwise~Sp, adjust="tukey", type="response")
+Salt_Date_mtdrc<-emmeans(m_ConTDRp, pairwise~Salt|Date, adjust="tukey", type="response")
+#Sp_Salt_mtdrc<-emmeans(m_ConTDRp, pairwise~Sp|Salt, adjust="tukey", type="response")
+
+
+salt_mtdrc
+sp_mtdrc
+Date_mtdrc
+Salt_Date_mtdrc
+
+#4. Plots####
+####4.0 Visualizing raw data across studies####
 TDRpot_2025$Date_vis <- as.Date(TDRpot_2025$Date)        
 fertilization_date <- as.Date("2025-05-09") #can change ec because of added N P K.
 
 #conductivity:
 conduct_graph <- ggplot(TDRpot_2025,
-                               aes(x = Date_vis, y = Conductivity_mS.cm, colour = Salt)) +
-         geom_point(alpha = 0.2, size = 1) +
-         geom_vline(xintercept = fert_date,
-                    linetype = "dashed", colour = "black", linewidth = 0.6) +
-         annotate("text", x = fert_date, y = Inf, label = "Fertilizer added",
-                  angle = 90, vjust = -0.4, hjust = 1.1, size = 3) +
-         labs(x = "Date", y = "Conductivity (mS/cm)", colour = "Salt") +
-         theme_bw()
-       
-       conduct_graph
+                        aes(x = Date_vis, y = Conductivity_mS.cm, colour = Salt)) +
+  geom_point(alpha = 0.2, size = 1) +
+  geom_vline(xintercept = fert_date,
+             linetype = "dashed", colour = "black", linewidth = 0.6) +
+  annotate("text", x = fert_date, y = Inf, label = "Fertilizer added",
+           angle = 90, vjust = -0.4, hjust = 1.1, size = 3) +
+  labs(x = "Date", y = "Conductivity (mS/cm)", colour = "Salt") +
+  theme_bw()
+
+conduct_graph
 
 #compared to Belanger
 load(file.path("data", "cleaned", "TDRb_allyrs_cleaned.RData"))  
 TDRb_2025<-TDRb_allyrs_cleaned |>
-filter(Year == 2025)|>
+  filter(Year == 2025)|>
   mutate(Date = as.Date(Date_Vis))
 
 trt_levelsb <- c("Open", "Partial", "Closed")
@@ -96,7 +315,7 @@ trt_colsp   <- c("None" = "turquoise3", "Low" = "gold", "High" = "deeppink3")
 #trt_colsp <- c("None" = "#9ECAE1", "Low" = "#4292C6", "High" = "#08306B")
 
 
-     
+
 library(ggnewscale)
 
 conduct_study_comp <- ggplot() +
@@ -125,7 +344,7 @@ conduct_study_comp
 
 #humidity 
 hum_graph <- ggplot(TDRpot_2025,
-                        aes(x = Date_vis, y = Humidity_percent, colour = Salt)) +
+                    aes(x = Date_vis, y = Humidity_percent, colour = Salt)) +
   geom_point(alpha = 0.2, size = 1) +
   geom_vline(xintercept = fert_date,
              linetype = "dashed", colour = "black", linewidth = 0.6) +
@@ -161,184 +380,8 @@ hum_study_comp <- ggplot() +
 
 hum_study_comp
 
-##2. Models: Conductivity with Humidity as a cofactor####
-###2.1 Humidity####
-#testing if species is a significant part of model:
-#
-m_HumTDRp<-lmer(Humidity_percent ~ Salt*Biochar*Date+(1|Sp)+(1|ID)+(1|Block), data=TDRpot_2025, REML = TRUE)
-plot(m_HumTDRp) #no transformation needed
+###4.1 conductivity avg and per species geom-line ####
 
-Anova_Soil_Humidity<-anova(m_HumTDRp, type = 3)
-Anova_Soil_Humidity
-#species is significant therefore seperate by species
-
-
-plot(residuals(m_HumTDRp))
-qqnorm(ranef(m_HumTDRp)$Date_vis[,1]); qqline(ranef(m_HumTDRp)$Date_vis[,1])
-qqnorm(ranef(m_HumTDRp)$Block[,1]); qqline(ranef(m_HumTDRp)$Block[,1])
-
-#pairwise comparisons for the timeline model
-salt_mtdrh<-emmeans(m_HumTDRp, pairwise~Salt, adjust="tukey", type="response")
-Date_mtdrh<-emmeans(m_HumTDRp, pairwise~Date, adjust="tukey", type="response")
-Salt_date_mtdrh<-emmeans(m_HumTDRp, pairwise~Salt|Date, adjust="tukey", type="response")
-Biochar_date_mtdrh<-emmeans(m_HumTDRp, pairwise~Biochar|Date, adjust="tukey", type="response")
-
-
-salt_mtdrh
-Date_mtdrh
-Salt_date_mtdrh
-Biochar_date_mtdrh
-###2.2_Conductivity####
-#testing if species is a significant part of model:
-#
-m_ConTDRp<-lmer(log(Conductivity_mS.cm) ~ log(Humidity_percent)+ Salt*Biochar*Date + (1|Sp), data=TDRpot_2025, REML = TRUE)
-plot(m_ConTDRp) #no transformation needed
-
-Anova_Soil_Conductivity<-anova(m_ConTDRp, type = 3)
-Anova_Soil_Conductivity
-#species is significant therefore seperate by species
-
-
-plot(residuals(m_ConTDRp))
-qqnorm(ranef(m_ConTDRp)$Sp[,1]); qqline(ranef(m_ConTDRp)$Sp[,1])
-#qqnorm(ranef(m_ConTDRp)$Block[,1]); qqline(ranef(m_ConTDRp)$Block[,1]) #block caused model to be singular
-
-#pairwise comparisons for the timeline model
-salt_mtdrc<-emmeans(m_ConTDRp, pairwise~Salt, adjust="tukey", type="response")
-Date_mtdrc<-emmeans(m_ConTDRp, pairwise~Date, adjust="tukey", type="response")
-Biochar_mtdrc<-emmeans(m_ConTDRp, pairwise~Biochar, adjust="tukey", type="response")
-Salt_Date_mtdrc<-emmeans(m_ConTDRp, pairwise~Salt|Date, adjust="tukey", type="response")
-#Sp_Salt_mtdrc<-emmeans(m_ConTDRp, pairwise~Sp|Salt, adjust="tukey", type="response")
-
-
-salt_mtdrc
-Biochar_mtdrc
-Date_mtdrc
-Salt_Date_mtdrc
-###
-
-###improved salt models^\
-
-
-m_F  <- lm(log(Conductivity_mS.cm) ~ log(Humidity_percent) + Salt*Biochar*Date*Sp,
-             data = TDRpot_2025, REML = FALSE)
-summary(m_F)
-m_F2 <- lmer(log(Conductivity_mS.cm) ~ log(Humidity_percent) + Salt*Date + Biochar + (1|Sp),
-             data = TDRpot_2025, REML = FALSE)
-emmeans(m_F2, pairwise ~ Salt | Date, adjust = "tukey")   # salt differences on each date
-emmeans(m_F2, pairwise ~ Date | Salt, adjust = "tukey")   # change over time within each salt level
-anova(m_F2, m_F)      # LRT: do the extra Biochar interactions improve fit? no
-AIC(m_F, m_F2, m_ConTDRp)
-#models seperated by species
-##3. Models per species: ----
-###3.1 Humidity loop####
-
-#equation
-
-#lmer model loop for growth models
-library(lmerTest)   # lmer with p-values
-library(emmeans)
-species_list <- split(treepot, droplevels(treepot$Sp))
-rhs <- "Salt * Biochar"
-humidity_model <- list()
-
-# traits where zero/negative values are impossible (not the *Diff* columns)
-V_positive <- setdiff(V_growth, grep("Diff", V_growth, value = TRUE))
-
-options(contrasts = c("contr.sum", "contr.poly"))   # for valid Type III tests
-alpha <- 0.1
-growth_models <- list()
-failed <- list()
-
-# helper: print estimates + Tukey pairwise for one emmeans spec
-show_emm <- function(m, specs, label) {
-  emm <- emmeans(m, specs)
-  cat("\n--- emmeans:", label, "---\n")
-  print(summary(emm, infer = TRUE))
-  print(pairs(emm, adjust = "tukey"))
-}
-
-for (sp in names(species_list)) {
-  cat("\n\n##################################\n")
-  cat("Species:", sp, "\n")
-  cat("##################################\n")
-  
-  sp_dat <- species_list[[sp]]
-  growth_models[[sp]] <- list()
-  
-  for (v in V_growth) {
-    cat("\n==================================\n")
-    cat(sp, "|", "Growth trait:", v, "\n")
-    cat("==================================\n")
-    
-    tryCatch({
-      d <- sp_dat |> filter(!is.na(.data[[v]]))
-      if (v %in% V_positive) d <- d |> filter(.data[[v]] > 0)
-      
-      f <- as.formula(paste0(v, " ~ ", rhs, " + (1|Block)"))
-      m <- lmer(f, data = d, REML = TRUE)
-      growth_models[[sp]][[v]] <- m
-      
-      a <- anova(m, type = 3)
-      print(a)
-      
-      p <- a[["Pr(>F)"]]
-      names(p) <- rownames(a)
-      is_sig <- function(term) isTRUE(unname(p[term]) < alpha)   # NA/missing -> FALSE
-      
-      if (is_sig("Salt"))         show_emm(m, ~ Salt,           "Salt")
-      if (is_sig("Biochar"))      show_emm(m, ~ Biochar,        "Biochar")
-      if (is_sig("Salt:Biochar")) {
-        show_emm(m, ~ Salt | Biochar, "Salt | Biochar")
-        show_emm(m, ~ Biochar | Salt, "Biochar | Salt")
-      }
-      
-      if (!any(sapply(c("Salt", "Biochar", "Salt:Biochar"), is_sig)))
-        cat("\n(no term significant at p <", alpha, "- emmeans skipped)\n")
-      
-    }, error = function(e) {
-      cat("FAILED:", conditionMessage(e), "\n")
-      failed[[length(failed) + 1]] <<- data.frame(
-        Species = sp, Trait = v, Error = conditionMessage(e)
-      )
-    })
-  }
-}
-
-do.call(rbind, failed)   # which species/trait combos didn't fit
-alpha <- 0.1
-
-for (sp in names(growth_models)) {
-  for (v in names(growth_models[[sp]])) {
-    a <- anova(growth_models[[sp]][[v]], type = 3)
-    p <- a[["Pr(>F)"]]
-    
-    if (any(p < alpha, na.rm = TRUE)) {
-      cat("\n=== ANOVA (Type III, Satterthwaite):", sp, "|", v, "===\n")
-      print(a[!is.na(p) & p < alpha, ])
-    }
-  }
-}
-
-anova_tbl <- do.call(rbind, lapply(names(growth_models), function(sp) {
-  do.call(rbind, lapply(names(growth_models[[sp]]), function(v) {
-    a <- as.data.frame(anova(growth_models[[sp]][[v]], type = 3))
-    a$Term    <- rownames(a)
-    a$Species <- sp
-    a$Trait   <- v
-    a
-  }))
-}))
-rownames(anova_tbl) <- NULL
-
-# formatted copy for display/export; numeric Pr(>F) is kept for filtering
-anova_tbl$'Pr(>F)' <- ifelse(is.na(anova_tbl$`Pr(>F)`),
-                             NA_character_,
-                             formatC(anova_tbl$`Pr(>F)`, format = "f", digits = 9))
-
-
-#4. Plots####
-###4.1 conductivity per species####
 ggplot(TDRpot_2025, aes(Date_vis, Conductivity_mS.cm, colour = Salt, fill = Salt, shape = Biochar)) +
   geom_vline(xintercept = fert_date, linetype = "dashed") +
   geom_point(alpha = 0.25, size = 1,
@@ -349,7 +392,19 @@ ggplot(TDRpot_2025, aes(Date_vis, Conductivity_mS.cm, colour = Salt, fill = Salt
   scale_fill_manual(values = trt_colsp, breaks = trt_levelsp) +
   scale_y_log10() +
   theme_bw()
-###4.2 conductivity avg per species####
+
+ggplot(TDRpot_2025, aes(Date_vis, Conductivity_mS.cm, colour = Salt, fill = Salt, shape = Biochar)) +
+  geom_vline(xintercept = fert_date, linetype = "dashed") +
+  geom_point(alpha = 0.25, size = 1,
+             position = position_jitter(width = 0.8, height = 0)) +
+  facet_wrap(~Sp)+
+  stat_summary(fun.data = mean_se, geom = "ribbon", alpha = 0.2, colour = NA) +
+  stat_summary(fun = mean, geom = "line", linewidth = 0.8) +
+  scale_colour_manual(values = trt_colsp, breaks = trt_levelsp) +
+  scale_fill_manual(values = trt_colsp, breaks = trt_levelsp) +
+  scale_y_log10() +
+  theme_bw()
+###4.3 conductivity avg per species####
 emm <- as.data.frame(emmeans(m_ConTDRp, ~ Salt | Sp|Biochar, type = "response"))
 ggplot(emm, aes(Salt, response, colour = Salt, shape = Biochar)) +
   geom_pointrange(aes(ymin = lower.CL, ymax = upper.CL)) +
@@ -357,7 +412,7 @@ ggplot(emm, aes(Salt, response, colour = Salt, shape = Biochar)) +
   scale_colour_manual(values = trt_colsp) +
   theme_bw()
 
-### 4.3 humidity vs conductivity per species####
+### 4.4 humidity vs conductivity per species####
 ggplot(TDRpot_2025, aes(Humidity_percent, Conductivity_mS.cm,
                         colour = Salt, shape = Biochar)) +
   geom_point(alpha = 0.5, size = 1.8) +
@@ -368,10 +423,52 @@ ggplot(TDRpot_2025, aes(Humidity_percent, Conductivity_mS.cm,
   labs(x = "Humidity (%)", y = "Conductivity (mS/cm)",
        colour = "Salt", shape = "Species") +
   theme_bw()
+
+#4.5
+
+spring_start <- 3 #"2025-03-01" # March
+summer_start <- 6 #"2025-05-30"   # June
+summer_end   <-9  #"2025-08-31"  # September
+
+season_of <- function(d) {
+  m <- month(d)
+  case_when(m >= spring_start & m < summer_start ~ "Spring",
+            m >= summer_start & m <= summer_end  ~ "Summer",
+            TRUE ~ NA_character_)
+}
+
+# one common format: Group, Date, Conductivity
+pots <- TDRpot_2025 |>
+  transmute(Group = paste("Spring salinity -", as.character(Salt)),
+            Date = as.Date(Date_vis), Cond = Conductivity_mS.cm)
+
+field <- TDRb_2025 |>
+  transmute(Group = "Field - Belanger",
+            Date = as.Date(Date), Cond = Conductivity)
+
+cond_tbl <- bind_rows(field, pots) |>
+  mutate(Season = season_of(Date)) |>
+  filter(!is.na(Season), !is.na(Cond)) |>
+  group_by(Group, Season) |>
+  summarise(avg = mean(Cond), min = min(Cond), max = max(Cond), n = n(),
+            .groups = "drop")
+
+summary_tbl <- cond_tbl |>
+  mutate(avg = round(avg, 2),
+         range = sprintf("%.2f to %.2f", min, max)) |>
+  dplyr::select(Group, Season, avg, range) |>
+  tidyr::pivot_wider(names_from = Season, values_from = c(avg, range),
+                     names_glue = "{Season} {.value}") |>
+  mutate(Group = factor(Group, levels = c("Field - Belanger", "Spring salinity - None",
+                                          "Spring salinity - Low", "Spring salinity - High"))) |>
+  arrange(Group) |>
+  dplyr::select(Group, `Spring avg`, `Spring range`, `Summer avg`, `Summer range`)
+
+summary_tbl
+print(summary_tbl)
 #5.excel####
 library(openxlsx)
-library(emmeans)
-library(lmerTest)
+
 
 alpha      <- 0.1
 skip_terms <- c("Humidity_percent", "Date_f")   # covariates / nuisance terms: no post-hoc

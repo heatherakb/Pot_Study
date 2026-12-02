@@ -104,11 +104,6 @@ save(treepot_all,
 #2 types of growth data, whole, and whole-initial (2023 measurements)
 #should we remove one species?
 
-#growth vars are V_growth
-#equation
-rhs<-"Salt*Biochar"
-growth_models<- list()
-
 #lmer model loop for growth models
 library(lmerTest)   # lmer with p-values
 library(emmeans)
@@ -121,7 +116,6 @@ V_positive <- setdiff(V_growth, grep("Diff", V_growth, value = TRUE))
 
 options(contrasts = c("contr.sum", "contr.poly"))   # for valid Type III tests
 alpha <- 0.1
-growth_models <- list()
 failed <- list()
 
 # helper: print estimates + Tukey pairwise for one emmeans spec
@@ -1069,11 +1063,10 @@ library(dplyr)
 lic_vars <- c("Licor.July.27", "Licor.Aug.07")
 pca_sets <- list(
   "All"         = c(V_growth, V_chem, "LICOR.Avg",
-                    setdiff(V_lc, c(lic_vars, "LICOR.Avg")), V_tc),
+                    setdiff(V_lc, c(lic_vars, "LICOR.Avg"))),
   "Growth"      = V_growth,
   "Chemistry"   = V_chem,
-  "Leaf health" = c("LICOR.Avg", setdiff(V_lc, c(lic_vars, "LICOR.Avg"))),
-  "Tree health" = V_tc
+  "Leaf health" = c("LICOR.Avg", setdiff(V_lc, c(lic_vars, "LICOR.Avg")))
 )
 
 run_pca <- function(sp, vars, set_name, min_complete = 0.8) {
