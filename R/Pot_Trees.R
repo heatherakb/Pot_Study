@@ -15,6 +15,9 @@ library(tidyr)
 library(here)
 library(dplyr)
 
+library(ordinal)
+library(ARTool)
+
 project_root <- here::here()
 data_dir <- file.path(project_root, "data", "raw")
 figure_dir <- file.path(project_root, "outputs", "figures")
@@ -101,12 +104,10 @@ save(treepot_all,
 
 
 ##2. Growth ----
-#2 types of growth data, whole, and whole-initial (2023 measurements)
-#should we remove one species?
+#analysed by species
 
 #lmer model loop for growth models
-library(lmerTest)   # lmer with p-values
-library(emmeans)
+
 species_list <- split(treepot, droplevels(treepot$Sp))
 rhs <- "Salt * Biochar"
 growth_models <- list()
@@ -176,17 +177,50 @@ for (sp in names(species_list)) {
 do.call(rbind, failed)   # which species/trait combos didn't fit
 alpha <- 0.1
 
+
+#looking at residuals
+
+pdf(file.path(table_dir, "pot_growth_residuals.pdf"), width = 8.5, height = 11)
 for (sp in names(growth_models)) {
-  for (v in names(growth_models[[sp]])) {
-    a <- anova(growth_models[[sp]][[v]], type = 3)
-    p <- a[["Pr(>F)"]]
-    
-    if (any(p < alpha, na.rm = TRUE)) {
-      cat("\n=== ANOVA (Type III, Satterthwaite):", sp, "|", v, "===\n")
-      print(a[!is.na(p) & p < alpha, ])
-    }
+  for (resp in names(growth_models[[sp]])) {
+  m <- growth_models[[sp]][[resp]]
+  if(is.null(m)) next
+  
+  d <- model.frame(m)
+  d$fit  <- fitted(m)
+  d$sres <- resid(m, scaled = TRUE)
+  
+  op <- par(mfrow = c(3, 2), oma = c(0, 0, 3, 0))
+  plot(d$fit, d$sres, xlab = "Fitted", ylab = "Scaled residuals",
+       main = "Residuals vs fitted"); abline(h = 0, lty = 2)
+  qqnorm(d$sres, main = "Normal Q-Q"); qqline(d$sres)
+  hist(d$sres, breaks = 20, main = "Residual histogram", xlab = "Scaled residuals")
+  
+  for (g in intersect(c("Salt", "Biochar", "Block"), names(d)))
+    boxplot(sres ~ d[[g]], data = d, main = paste("Residuals by", g),
+            xlab = g, ylab = "Scaled residuals")
+  
+  sw <- shapiro.test(d$sres)
+  mtext(sprintf("%s | %s | Shapiro-Wilk W = %.3f, p = %.3g",
+                sp, resp, sw$statistic, sw$p.value),
+        outer = TRUE, font = 2)
+  
+  par(op)
   }
 }
+dev.off()
+
+# for (sp in names(growth_models)) {
+#   for (v in names(growth_models[[sp]])) {
+#     a <- anova(growth_models[[sp]][[v]], type = 3)
+#     p <- a[["Pr(>F)"]]
+#     
+#     if (any(p < alpha, na.rm = TRUE)) {
+#       cat("\n=== ANOVA (Type III, Satterthwaite):", sp, "|", v, "===\n")
+#       print(a[!is.na(p) & p < alpha, ])
+#     }
+#   }
+# }
 
 anova_tbl <- do.call(rbind, lapply(names(growth_models), function(sp) {
   do.call(rbind, lapply(names(growth_models[[sp]]), function(v) {
@@ -203,7 +237,6 @@ rownames(anova_tbl) <- NULL
 anova_tbl$'Pr(>F)' <- ifelse(is.na(anova_tbl$`Pr(>F)`),
                             NA_character_,
                             formatC(anova_tbl$`Pr(>F)`, format = "f", digits = 9))
-
 
 
 ##3. Chemistry ####
@@ -275,17 +308,48 @@ for (sp in names(species_list)) {
 do.call(rbind, failed)   # which species/trait combos didn't fit
 alpha <- 0.1
 
+#looking at residuals
+
+pdf(file.path(table_dir, "pot_treechem_residuals.pdf"), width = 8.5, height = 11)
 for (sp in names(chem_models)) {
-  for (v in names(chem_models[[sp]])) {
-    a <- anova(chem_models[[sp]][[v]], type = 3)
-    p <- a[["Pr(>F)"]]
+  for (resp in names(chem_models[[sp]])) {
+    m <- chem_models[[sp]][[resp]]
+    if(is.null(m)) next
     
-    if (any(p < alpha, na.rm = TRUE)) {
-      cat("\n=== ANOVA (Type III, Satterthwaite):", sp, "|", v, "===\n")
-      print(a[!is.na(p) & p < alpha, ])
-    }
+    d <- model.frame(m)
+    d$fit  <- fitted(m)
+    d$sres <- resid(m, scaled = TRUE)
+    
+    op <- par(mfrow = c(3, 2), oma = c(0, 0, 3, 0))
+    plot(d$fit, d$sres, xlab = "Fitted", ylab = "Scaled residuals",
+         main = "Residuals vs fitted"); abline(h = 0, lty = 2)
+    qqnorm(d$sres, main = "Normal Q-Q"); qqline(d$sres)
+    hist(d$sres, breaks = 20, main = "Residual histogram", xlab = "Scaled residuals")
+    
+    for (g in intersect(c("Salt", "Biochar", "Block"), names(d)))
+      boxplot(sres ~ d[[g]], data = d, main = paste("Residuals by", g),
+              xlab = g, ylab = "Scaled residuals")
+    
+    sw <- shapiro.test(d$sres)
+    mtext(sprintf("%s | %s | Shapiro-Wilk W = %.3f, p = %.3g",
+                  sp, resp, sw$statistic, sw$p.value),
+          outer = TRUE, font = 2)
+    
+    par(op)
   }
 }
+dev.off()
+# for (sp in names(chem_models)) {
+#   for (v in names(chem_models[[sp]])) {
+#     a <- anova(chem_models[[sp]][[v]], type = 3)
+#     p <- a[["Pr(>F)"]]
+#     
+#     if (any(p < alpha, na.rm = TRUE)) {
+#       cat("\n=== ANOVA (Type III, Satterthwaite):", sp, "|", v, "===\n")
+#       print(a[!is.na(p) & p < alpha, ])
+#     }
+#   }
+# }
 
 anova_tbl_chem <- do.call(rbind, lapply(names(chem_models), function(sp) {
   do.call(rbind, lapply(names(chem_models[[sp]]), function(v) {
@@ -302,7 +366,6 @@ rownames(anova_tbl_chem) <- NULL
 anova_tbl_chem$'Pr(>F)' <- ifelse(is.na(anova_tbl_chem$`Pr(>F)`),
                              NA_character_,
                              formatC(anova_tbl_chem$`Pr(>F)`, format = "f", digits = 9))
-##4. Leaf health models####
 ##4. Leaf health ####
 lic_vars <- c("Licor.July.27", "Licor.Aug.07")
 V_lc_other <- setdiff(V_lc, c(lic_vars, "LICOR.Avg"))
@@ -416,8 +479,59 @@ for (sp in names(species_list)) {
 }
 
 
-do.call(rbind, failed)   # which species/trait combos didn't fit
+do.call(rbind, failed) 
+# which species/trait combos didn't fit
 alpha <- 0.1
+
+graphics.off()
+pdf(file.path(table_dir, "lf_residuals.pdf"), width = 8.5, height = 11)
+
+skipped <- list()
+
+for (sp in names(lf_models)) {
+  for (resp in names(lf_models[[sp]])) {
+    
+    m <- lf_models[[sp]][[resp]]
+    if (is.null(m)) next
+    
+    d <- model.frame(m)
+    d$fit  <- fitted(m)
+    d$sres <- resid(m, scaled = TRUE)
+    
+    # skip degenerate fits (no residual variation or too few points)
+    if (nrow(d) < 3 || length(unique(round(d$sres, 8))) < 3) {
+      skipped[[length(skipped) + 1]] <- data.frame(
+        Species = sp, Trait = resp, n = nrow(d),
+        Reason = "residuals constant / too few unique values")
+      next
+    }
+    
+    op <- par(mfrow = c(3, 2), oma = c(0, 0, 3, 0))
+    
+    plot(d$fit, d$sres, xlab = "Fitted", ylab = "Scaled residuals",
+         main = "Residuals vs fitted"); abline(h = 0, lty = 2)
+    qqnorm(d$sres, main = "Normal Q-Q"); qqline(d$sres)
+    hist(d$sres, breaks = 20, main = "Residual histogram",
+         xlab = "Scaled residuals")
+    
+    for (g in intersect(c("Salt", "Biochar", "Block"), names(d)))
+      boxplot(split(d$sres, d[[g]]), main = paste("Residuals by", g),
+              xlab = g, ylab = "Scaled residuals")
+    
+    sw <- tryCatch(shapiro.test(d$sres), error = function(e) NULL)
+    ttl <- if (is.null(sw)) sprintf("%s | %s | Shapiro-Wilk n/a", sp, resp)
+    else sprintf("%s | %s | Shapiro-Wilk W = %.3f, p = %.3g",
+                 sp, resp, sw$statistic, sw$p.value)
+    mtext(ttl, outer = TRUE, font = 2)
+    
+    par(op)
+  }
+}
+
+dev.off()
+if (length(skipped)) print(do.call(rbind, skipped))
+
+
 
 for (sp in names(lf_models)) {
   for (v in names(lf_models[[sp]])) {
@@ -447,10 +561,8 @@ anova_tbl_lf$'Pr(>F)' <- ifelse(is.na(anova_tbl_lf$`Pr(>F)`),
                                   NA_character_,
                                   formatC(anova_tbl_lf$`Pr(>F)`, format = "f", digits = 9))
 ##5. Tree health####
+
 #Aligned Rank Transformation to treat ordinal data for anova.
-library(lmerTest)
-library(emmeans)
-library(ARTool)
 
 alpha <- 0.1
 tc_models <- list()
@@ -493,7 +605,7 @@ for (sp in names(species_list)) {
       if (nlevels(d$Block) >= nrow(d))
         stop("one tree per Block (n = ", nrow(d), "); random intercept not estimable")
       
-      m <- art(as.formula(paste0(v, " ~ Salt * Biochar + (1|Block)")), data = d)
+      m <- art(as.formula(paste0("`", v, "` ~ Salt * Biochar + (1|Block)")), data = d)
       a <- anova(m)
       tc_models[[sp]][[v]] <- m
       tc_anova[[sp]][[v]] <- as.data.frame(a)
@@ -524,6 +636,48 @@ for (sp in names(species_list)) {
 }
 
 do.call(rbind, failed)   # which species/trait combos didn't fit
+# # residual testing: currently in progress because ordinal models have different tests
+# graphics.off()
+# pdf(file.path(table_dir, "pot_treecondition_residuals.pdf"), width = 8.5, height = 11)
+# 
+# skipped <- list()
+# 
+# for (sp in names(tc_models)) {
+#   for (resp in names(tc_models[[sp]])) {
+#     
+#     m <- tc_models[[sp]][[resp]]
+#     if (is.null(m)) next
+#     if (inherits(m, c("clmm", "clm", "art"))) next   # ordinal: no standard residuals
+#     
+#     nominal_test(m)    # tests proportional odds per term
+#     scale_test(m)
+#     
+#     
+#     op <- par(mfrow = c(3, 2), oma = c(0, 0, 3, 0))
+#     
+#     plot(d$fit, d$sres, xlab = "Fitted", ylab = "Scaled residuals",
+#          main = "Residuals vs fitted"); abline(h = 0, lty = 2)
+#     qqnorm(d$sres, main = "Normal Q-Q"); qqline(d$sres)
+#     hist(d$sres, breaks = 20, main = "Residual histogram",
+#          xlab = "Scaled residuals")
+#     
+#     for (g in intersect(c("Salt", "Biochar", "Block"), names(d)))
+#       boxplot(split(d$sres, d[[g]]), main = paste("Residuals by", g),
+#               xlab = g, ylab = "Scaled residuals")
+#     
+#     sw <- tryCatch(shapiro.test(d$sres), error = function(e) NULL)
+#     ttl <- if (is.null(sw)) sprintf("%s | %s | Shapiro-Wilk n/a", sp, resp)
+#     else sprintf("%s | %s | Shapiro-Wilk W = %.3f, p = %.3g",
+#                  sp, resp, sw$statistic, sw$p.value)
+#     mtext(ttl, outer = TRUE, font = 2)
+#     
+#     par(op)
+#   }
+# }
+# 
+# dev.off()
+# if (length(skipped)) print(do.call(rbind, skipped))
+# 
 
 # ---- significant-only summary 
 for (sp in names(tc_models)) {
@@ -596,9 +750,6 @@ shorten <- function(x) {
 
 term_short <- c("Salt:Biochar" = "Salt\u00D7Biochar")
 shorten_term <- function(x) ifelse(x %in% names(term_short), term_short[x], x)
-
-library(ggplot2)
-library(dplyr)
 
 alpha     <- 0.1
 trt_terms <- c("Salt", "Biochar", "Salt:Biochar")
@@ -752,6 +903,36 @@ library(ggplot2)
 library(patchwork)
 library(dplyr)
 
+# all_df : every species x trait that has data (Species, Domain, Trait, Salt, Biochar, value)
+# sig_tbl: one row per significant combo (Species, Domain, Trait, terms)
+#          i.e. what plot_df used to be filtered down to
+plot_df <- all_df |>
+  left_join(distinct(sig_tbl, Species, Domain, Trait, terms),
+            by = c("Species", "Domain", "Trait")) |>
+  mutate(sig = !is.na(terms))
+
+cell_plot <- function(d) {
+  is_sig <- any(d$sig)
+  ggplot(d, aes(Salt, value, fill = Biochar, colour = Biochar)) +
+    geom_boxplot(position = dodge, alpha = 0.35, outlier.shape = NA, width = 0.7,
+                 linewidth = 0.3) +
+    geom_point(position = position_jitterdodge(jitter.width = 0.15, dodge.width = 0.8),
+               alpha = 0.7, size = 0.7) +
+    stat_summary(fun = mean, geom = "point", position = dodge,
+                 shape = 23, size = 1.6, fill = "white", colour = "black") +
+    scale_fill_brewer(palette = "Set1") +
+    scale_colour_brewer(palette = "Set1") +
+    labs(x = NULL, y = NULL,
+         subtitle = if (is_sig) unique(na.omit(d$terms)) else "n.s.") +
+    theme_bw(base_size = 7) +
+    theme(plot.subtitle = element_text(size = 5.5),
+          legend.position = "bottom",
+          panel.grid.minor = element_blank(),
+          plot.background = element_rect(
+            fill   = if (is_sig) "#FFF9C4" else "white",      # pale yellow wash
+            colour = if (is_sig) "#FFD600" else "grey85",     # yellow frame
+            linewidth = if (is_sig) 3 else 0.3))              # half is clipped at the edge
+}
 V_growth_matrix<-c(
  "Shoot mass (g)",
  "Root mass (g)",
@@ -766,7 +947,8 @@ V_growth_change <- c("Total.above.ground.biomass.g",   # final biomass, no "chan
                   "Root.shoot.Ratio",
                   "Diam.Diff.25.23",                # diameter change (replaces Total.diamm.at.15mm)
                   "Height.Difference.25.23",        # height change (replaces Height.cm)
-                  "Crown.diam.avg.diff.25.23")      # crown change (replaces Crown.diameter.average)
+                  "Crown.diam.avg.diff.25.23",
+                  "vigor")      # crown change (replaces Crown.diameter.average)
 # ---- 1. matrix definition ----------------------------------------------------
 col_def <- bind_rows(
   data.frame(Domain = "Growth",      Trait = V_growth_change),
