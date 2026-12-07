@@ -466,18 +466,21 @@ summary_tbl <- cond_tbl |>
 
 summary_tbl
 print(summary_tbl)
+
+
 #5.excel####
 library(openxlsx)
-
 
 alpha      <- 0.1
 skip_terms <- c("Humidity_percent", "Date_f")   # covariates / nuisance terms: no post-hoc
 
-# name = sheet name (keep under 31 characters, no / \ ? * : [ ])
-tdr_models <- list(
-  "Humidity"           = m_HumTDRp,
-  "Conductivity (log)" = m_ConTDRp     # or your final version, e.g. m1
+# ---- models: one lmer per species per response (built in section 2) ------------
+# name = response label; each element is a list of models named by species
+responses <- list(
+  "Humidity"           = humidity_models,
+  "Conductivity (log)" = conductivity_models
 )
+resp_short <- c("Humidity" = "Hum", "Conductivity (log)" = "Cond")  # used in sheet names
 
 # ---- helpers ------------------------------------------------------------------
 get_anova <- function(m) {
@@ -486,16 +489,10 @@ get_anova <- function(m) {
              F = a[["F value"]], p = a[["Pr(>F)"]], row.names = NULL)
 }
 
-# which emmeans specs to run for a term (treatments are compared within species)
+# emmeans specs for a term (no Sp any more: models are fitted within species)
 specs_for_term <- function(term) {
   v <- strsplit(term, ":", fixed = TRUE)[[1]]
   if (length(v) == 1) return(paste("~", v))
-  if ("Sp" %in% v) {
-    trt <- setdiff(v, "Sp")
-    if (length(trt) == 1) return(paste("~", trt, "| Sp"))
-    return(c(paste("~", trt[1], "|", trt[2], "* Sp"),
-             paste("~", trt[2], "|", trt[1], "* Sp")))
-  }
   if (length(v) == 2) return(c(paste("~", v[1], "|", v[2]), paste("~", v[2], "|", v[1])))
   paste("~", v[1], "|", paste(v[-1], collapse = " * "))
 }
@@ -540,9 +537,17 @@ model_info <- function(m) {
     vc = data.frame(Random_effect = vc$grp, Variance = vc$vcov, SD = vc$sdcor))
 }
 
-# ---- collect results ----------------------------------------------------------
-collect <- lapply(names(tdr_models), function(nm) {
-  m  <- tdr_models[[nm]]
+# ---- collect results (species outer, response inner) --------------------------
+all_sp  <- unique(unlist(lapply(responses, names)))
+entries <- list()
+for (sp in all_sp) for (resp in names(responses)) {
+  m <- responses[[resp]][[sp]]
+  if (!is.null(m)) entries[[length(entries) + 1]] <- list(sp = sp, resp = resp, model = m)
+}
+
+collect <- lapply(seq_along(entries), function(i) {
+  e  <- entries[[i]]
+  m  <- e$model
   an <- get_anova(m)
   mf <- model.frame(m)
   sig_terms <- an$Term[!is.na(an$p) & an$p < alpha]
@@ -550,15 +555,15 @@ collect <- lapply(names(tdr_models), function(nm) {
     !any(v %in% skip_terms) &&
       !any(vapply(mf[intersect(v, names(mf))], is.numeric, logical(1))), logical(1))
   ph <- do.call(rbind, lapply(sig_terms[keep], function(t) {
-    r <- tryCatch(posthoc_term(m, t), error = function(e) NULL)
+    r <- tryCatch(posthoc_term(m, t), error = function(err) NULL)
     if (is.null(r)) return(NULL)
     cbind(Term = t, ANOVA_p = an$p[an$Term == t], r)
   }))
   if (!is.null(ph)) ph <- ph[!is.na(ph$p) & ph$p < alpha, , drop = FALSE]
   if (!is.null(ph) && nrow(ph) == 0) ph <- NULL
-  list(anova = an, posthoc = ph, info = model_info(m))
+  list(sp = e$sp, resp = e$resp,
+       anova = an, posthoc = ph, info = model_info(m))
 })
-names(collect) <- names(tdr_models)
 
 # ---- write workbook -----------------------------------------------------------
 wb   <- createWorkbook()
@@ -589,67 +594,77 @@ write_tbl <- function(sheet, df, row) {
   row + nrow(df) + 2
 }
 
-# Summary sheet
+# Summary sheet (all species and responses, with Species / Response columns)
 addWorksheet(wb, "Summary")
-writeData(wb, "Summary", paste0("TDR pots: significant model terms (p < ", alpha,
+writeData(wb, "Summary", paste0("TDR pots, per species: significant model terms (p < ", alpha,
                                 "), Type III F-tests, Satterthwaite df"), startRow = 1)
 addStyle(wb, "Summary", ttl, rows = 1, cols = 1)
-sumtab <- do.call(rbind, lapply(names(collect), function(nm) {
-  a <- collect[[nm]]$anova; a <- a[!is.na(a$p) & a$p < alpha, , drop = FALSE]
-  if (nrow(a)) cbind(Model = nm, a)
+sumtab <- do.call(rbind, lapply(collect, function(x) {
+  a <- x$anova; a <- a[!is.na(a$p) & a$p < alpha, , drop = FALSE]
+  if (nrow(a)) cbind(Species = x$sp, Response = x$resp, a)
 }))
 row <- 3
 if (is.null(sumtab)) {
   writeData(wb, "Summary", "No term significant in any model.", startRow = row); row <- row + 2
 } else row <- write_tbl("Summary", sumtab, row)
-singular <- names(collect)[sapply(collect, function(x) x$info$head$Value[3] == "YES")]
+singular <- unlist(lapply(collect, function(x)
+  if (x$info$head$Value[3] == "YES") paste0(x$sp, " (", x$resp, ")")))
 if (length(singular)) {
   writeData(wb, "Summary", paste("Singular fit (a random-effect variance is ~0; p-values may be slightly unreliable):",
                                  paste(singular, collapse = ", ")), startRow = row)
   addStyle(wb, "Summary", warn, rows = row, cols = 1); row <- row + 2
 }
 writeData(wb, "Summary", c(
+  "Each species was analysed with its own model (one sheet per species x response).",
   "Bold yellow rows: p < 0.05; light yellow: p < 0.1.",
   "Contrasts: Tukey-adjusted within each 'by' group; only contrasts with p < alpha are listed.",
   "Direction: first level > second level (from the sign / ratio of the estimate).",
-  "Log-conductivity model: estimates are ratios on the original scale (> 1 means the first level is higher); other models: differences.",
-  "Means are averaged over the other factors and evaluated at the mean Humidity_percent."),
+  "Log-conductivity model: estimates are ratios on the original scale (> 1 means the first level is higher); humidity model: differences.",
+  "Conductivity means are averaged over the other factors and evaluated at the mean Humidity_percent."),
   startRow = row, colNames = FALSE)
-setColWidths(wb, "Summary", cols = 1:6, widths = c(24, 28, 10, 10, 10, 14))
+setColWidths(wb, "Summary", cols = 1:8, widths = c(18, 22, 24, 10, 10, 10, 14, 14))
 
-# Sig_contrasts sheet (all models stacked)
+# Sig_contrasts sheet (all species and models stacked)
 addWorksheet(wb, "Sig_contrasts")
-allph <- do.call(rbind, lapply(names(collect), function(nm)
-  if (!is.null(collect[[nm]]$posthoc)) cbind(Model = nm, collect[[nm]]$posthoc)))
+allph <- do.call(rbind, lapply(collect, function(x)
+  if (!is.null(x$posthoc)) cbind(Species = x$sp, Response = x$resp, x$posthoc)))
 if (is.null(allph)) writeData(wb, "Sig_contrasts", "No significant Tukey contrasts.") else
   write_tbl("Sig_contrasts", allph, 1)
-setColWidths(wb, "Sig_contrasts", cols = 1:9, widths = c(20, 26, 12, 24, 44, 12, 12, 18, 14))
+setColWidths(wb, "Sig_contrasts", cols = 1:10, widths = c(18, 20, 20, 12, 24, 44, 12, 12, 18, 14))
 
-# one sheet per model
-for (nm in names(collect)) {
-  r  <- collect[[nm]]
-  sh <- substr(nm, 1, 31)
+# one sheet per response, species stacked one under the other
+sp_banner <- createStyle(textDecoration = "bold", fontSize = 14, fgFill = "#C6E0B4")
+for (resp in names(responses)) {
+  sh <- substr(gsub("[][/\\\\?*:]", "_", resp), 1, 31)
   addWorksheet(wb, sh)
-  writeData(wb, sh, paste0(nm, ": ANOVA (Type III, Satterthwaite)"), startRow = 1)
-  addStyle(wb, sh, ttl, rows = 1, cols = 1)
-  row <- write_tbl(sh, r$anova, 2)
-  
-  writeData(wb, sh, "Model", startRow = row); addStyle(wb, sh, ttl, rows = row, cols = 1)
-  row <- write_tbl(sh, r$info$head, row + 1) - 1
-  row <- write_tbl(sh, r$info$vc, row + 1)
-  if (r$info$head$Value[3] == "YES") {
-    writeData(wb, sh, "Singular fit: at least one random-effect variance is ~0. Consider simplifying the random terms.",
-              startRow = row - 1)
-    addStyle(wb, sh, warn, rows = row - 1, cols = 1); row <- row + 1
+  row <- 1
+  for (x in Filter(function(z) z$resp == resp, collect)) {
+    # species banner
+    writeData(wb, sh, paste0("SPECIES: ", x$sp), startRow = row)
+    addStyle(wb, sh, sp_banner, rows = row, cols = 1:8, gridExpand = TRUE)
+    row <- row + 2
+    
+    writeData(wb, sh, paste0(resp, ": ANOVA (Type III, Satterthwaite)"), startRow = row)
+    addStyle(wb, sh, ttl, rows = row, cols = 1)
+    row <- write_tbl(sh, x$anova, row + 1)
+    
+    writeData(wb, sh, "Model", startRow = row); addStyle(wb, sh, ttl, rows = row, cols = 1)
+    row <- write_tbl(sh, x$info$head, row + 1) - 1
+    row <- write_tbl(sh, x$info$vc, row + 1)
+    if (x$info$head$Value[3] == "YES") {
+      writeData(wb, sh, "Singular fit: at least one random-effect variance is ~0. Consider simplifying the random terms.",
+                startRow = row - 1)
+      addStyle(wb, sh, warn, rows = row - 1, cols = 1); row <- row + 1
+    }
+    
+    writeData(wb, sh, paste0("Tukey-adjusted contrasts for significant terms (p < ", alpha, ")"), startRow = row)
+    addStyle(wb, sh, ttl, rows = row, cols = 1)
+    if (is.null(x$posthoc)) {
+      writeData(wb, sh, "No significant contrasts (or the significant terms are covariates).", startRow = row + 1)
+      row <- row + 4
+    } else row <- write_tbl(sh, x$posthoc, row + 1) + 2
   }
-  
-  writeData(wb, sh, paste0("Tukey-adjusted contrasts for significant terms (p < ", alpha, ")"), startRow = row)
-  addStyle(wb, sh, ttl, rows = row, cols = 1)
-  if (is.null(r$posthoc)) {
-    writeData(wb, sh, "No significant contrasts (or the significant terms are covariates).", startRow = row + 1)
-  } else write_tbl(sh, r$posthoc, row + 1)
   setColWidths(wb, sh, cols = 1:8, widths = c(28, 14, 24, 44, 12, 12, 18, 16))
 }
 
-saveWorkbook(wb, file.path(table_dir, "TDR_pots_model_summary.xlsx"), overwrite = TRUE)
-
+saveWorkbook(wb, file.path(table_dir, "TDR_pots_model_summary_per_species.xlsx"), overwrite = TRUE)

@@ -609,7 +609,7 @@ for (sp in names(species_list)) {
       a <- anova(m)
       tc_models[[sp]][[v]] <- m
       tc_anova[[sp]][[v]] <- as.data.frame(a)
-     
+      
       p <- a[["Pr(>F)"]]
       names(p) <- get_terms(a)
       is_sig <- function(term) isTRUE(unname(p[term]) < alpha)
