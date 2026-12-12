@@ -42,7 +42,20 @@ treepot <- treepot |>
     Sp = substr(as.character(ID), 1, 2),
   )
 
+## Simplifying certain scales
+treepot$leaf_burns<-as.integer(treepot$leaf.burns...leaves.on.tree>0)
+treepot$discolored<-as.integer(treepot$X..discolored>0)
+treepot$missing_crown<-as.integer(treepot$X..crown.missing>0)
 
+
+#tree health compact spring and summer into integers. season is not a main question we just want to have data if these things were seen
+treepot$branch_break <- ifelse(treepot$Bris_cl0.5spring > 0 | treepot$Bris_cl0.5summer2 > 0, 1, 0)
+treepot$nutr_def <- ifelse(treepot$Carence_cl0.4summer > 0 | treepot$Carence_cl_0.3_spring > 0, 1, 0)
+treepot$defoliation <- ifelse(treepot$Defoliation_cl_0.4spring > 0 | treepot$Defoliation_cl0.4summer3 > 0, 1, 0)
+treepot$frost_tips <- ifelse(treepot$Gelure_cl0.4spring > 0, 1, 0)
+treepot$frost_cracks <- ifelse(treepot$Gelivures_cl.0.4spring > 0, 1, 0)
+treepot$infection <- ifelse(treepot$Infection_cl0.4summer > 0 | treepot$Infection_cl_0.3_spring > 0, 1, 0)
+treepot$gen_state <- ifelse(treepot$etat_general_cl0.4summer > 0 | treepot$Etat_general_cl_0.4_spring > 0, 1, 0)
 ## Growth traits
 
 ##ID vars
@@ -64,7 +77,7 @@ treepot |>
   print()
     #note nitrogen is an incomplete dataset, because we were unable to collect enough leaves for some species. 
 #Leaf condition vars
-V_lc<-c("Licor.Aug.07","Licor.July.27","LICOR.Avg", "leaf.burns...leaves.on.tree","Leaf.burns...of.leaf.burned", "X..discolored","X..crown.missing")
+V_lc<-c("Licor.Aug.07","Licor.July.27","LICOR.Avg", "leaf_burns", "discolored", "missing_crown")
 
 lc<-treepot |>
   group_by(Species.latin) |>
@@ -73,7 +86,7 @@ lc<-treepot |>
   #one tree dead (Poplus deltoides, during season, and Gelditsia triacanthos has leaves to small to scan with LICOR)
 #tree condition ratings
 V_tc <- treepot |>
-  dplyr::select(Bris_cl0.5spring:etat_general_cl0.4summer) |>
+  dplyr::select("branch_break", "nutr_def", "defoliation", "frost_tips", "frost_cracks", "infection", "gen_state") |>
   names()
 tc<-treepot |>
   group_by(Species.latin) |>
@@ -367,9 +380,15 @@ anova_tbl_chem$'Pr(>F)' <- ifelse(is.na(anova_tbl_chem$`Pr(>F)`),
                              NA_character_,
                              formatC(anova_tbl_chem$`Pr(>F)`, format = "f", digits = 9))
 ##4. Leaf health ####
+#seperating non-licor and licor vars
 lic_vars <- c("Licor.July.27", "Licor.Aug.07")
+###4.1 Leaf condition model####
 V_lc_other <- setdiff(V_lc, c(lic_vars, "LICOR.Avg"))
 
+#mod_leafburn<-glmer(leaf_burns~Salt*Biochar +(1|Block), data = treepot, family = poisson())
+#mod_leafburn
+#anova(mod_leafburn)
+#summary(mod_leafburn)
 # (a) your existing loop, but over V_lc_other instead of V_lc
 
 
@@ -377,7 +396,6 @@ lf_models <- list()
 
 options(contrasts = c("contr.sum", "contr.poly"))   # for valid Type III tests
 alpha <- 0.1
-lf_models <- list()
 failed <- list()
 
 # helper: print estimates + Tukey pairwise for one emmeans spec
@@ -398,24 +416,32 @@ for (sp in names(species_list)) {
   
   for (v in V_lc_other) {
     cat("\n==================================\n")
-    cat(sp, "|", "Leaf chemistry %:", v, "\n")
+    cat(sp, "|", "Leaf condition", v, "\n")
     cat("==================================\n")
     
     tryCatch({
       d <- sp_dat |> filter(!is.na(.data[[v]]))
-      if (v %in% V_lc_other) d <- d |> filter(.data[[v]] > 0)
+      
+      if (length(unique(d[[v]])) < 2)
+        stop("all values are ", unique(d[[v]]), " - no variation to model")
       
       f <- as.formula(paste0(v, " ~ ", rhs, " + (1|Block)"))
-      m <- lmer(f, data = d, REML = TRUE)
+      
+      m <- glmer(f, data = d, family = binomial,
+                 control = glmerControl(optimizer = "bobyqa"))
       lf_models[[sp]][[v]] <- m
       
-      a <- anova(m, type = 3)
+      a <- car::Anova(m, type = 3)     # Wald chi-square, has p-values for glmer
       print(a)
       
-      p <- a[["Pr(>F)"]]
+      p <- a[["Pr(>Chisq)"]]
+      names(p) <- rownames(a)
+      is_sig <- function(term) isTRUE(unname(p[term]) < alpha)
+      
+      
       names(p) <- rownames(a)
       is_sig <- function(term) isTRUE(unname(p[term]) < alpha)   # NA/missing -> FALSE
-      
+
       if (is_sig("Salt"))         show_emm(m, ~ Salt,           "Salt")
       if (is_sig("Biochar"))      show_emm(m, ~ Biochar,        "Biochar")
       if (is_sig("Salt:Biochar")) {
@@ -434,55 +460,10 @@ for (sp in names(species_list)) {
     })
   }
 }
-#     -> change:  for (v in V_lc)  to  for (v in V_lc_other)
-#        and:     if (v %in% V_lc)  to  if (v %in% V_lc_other)
 
-# (b) LICOR: one model, both dates, Date as a random effect
-for (sp in names(species_list)) {
-  tryCatch({
-    d <- species_list[[sp]] |>
-      dplyr::select(ID, Block, Salt, Biochar, all_of(lic_vars)) |>
-      tidyr::pivot_longer(all_of(lic_vars), names_to = "Date", values_to = "LICOR") |>
-      filter(!is.na(LICOR), LICOR > 0) |>
-      mutate(Date  = factor(Date),
-             ID    = droplevels(factor(ID)),
-             Block = droplevels(factor(Block)))
-    
-    m <- lmer(LICOR ~ Salt * Biochar + (1 | Block) + (1 | Date) + (1 | ID),
-              data = d, REML = TRUE)
-    lf_models[[sp]][["LICOR"]] <- m
-    
-    cat("\n==================================\n")
-    cat(sp, "Stomatal conductance",
-        if (isSingular(m)) "| SINGULAR FIT" else "", "\n")
-    cat("==================================\n")
-    
-    a <- anova(m, type = 3)
-    p <- a[["Pr(>F)"]]; names(p) <- rownames(a)
-    is_sig <- function(term) isTRUE(unname(p[term]) < alpha)
-    
-    if (any(sapply(c("Salt", "Biochar", "Salt:Biochar"), is_sig))) {
-      print(a)
-      if (is_sig("Salt"))         show_emm(m, ~ Salt,    "Salt")
-      if (is_sig("Biochar"))      show_emm(m, ~ Biochar, "Biochar")
-      if (is_sig("Salt:Biochar")) {
-        show_emm(m, ~ Salt | Biochar, "Salt | Biochar")
-        show_emm(m, ~ Biochar | Salt, "Biochar | Salt")
-      }
-    } else cat("(no term significant at p <", alpha, ")\n")
-    
-  }, error = function(e) {
-    cat("FAILED:", sp, "| LICOR -", conditionMessage(e), "\n")
-    failed[[length(failed) + 1]] <<- data.frame(
-      Species = sp, Trait = "LICOR", Error = conditionMessage(e))
-  })
-}
+#works technically but no significant values, can modify scale from 0-1, to 0-1-2-3
 
-
-do.call(rbind, failed) 
-# which species/trait combos didn't fit
-alpha <- 0.1
-
+### 4.2 Leaf condition residuals####
 graphics.off()
 pdf(file.path(table_dir, "lf_residuals.pdf"), width = 8.5, height = 11)
 
@@ -530,36 +511,130 @@ for (sp in names(lf_models)) {
 
 dev.off()
 if (length(skipped)) print(do.call(rbind, skipped))
+### 4.2.2####
+library(DHARMa)
 
-
-
+# replace the body of the plotting section with:
+library(DHARMa)
 for (sp in names(lf_models)) {
-  for (v in names(lf_models[[sp]])) {
-    a <- anova(lf_models[[sp]][[v]], type = 3)
-    p <- a[["Pr(>F)"]]
+  for (resp in names(lf_models[[sp]])) {
     
-    if (any(p < alpha, na.rm = TRUE)) {
-      cat("\n=== ANOVA (Type III, Satterthwaite):", sp, "|", v, "===\n")
-      print(a[!is.na(p) & p < alpha, ])
+    m <- lf_models[[sp]][[resp]]
+    if (is.null(m)) next
+    
+    
+    d <- model.frame(m)
+    d$fit  <- fitted(m)
+    d$sres <- resid(m, scaled = TRUE)
+    
+    # skip degenerate fits (no residual variation or too few points)
+    if (nrow(d) < 3 || length(unique(round(d$sres, 8))) < 3) {
+      skipped[[length(skipped) + 1]] <- data.frame(
+        Species = sp, Trait = resp, n = nrow(d),
+        Reason = "residuals constant / too few unique values")
+      next
     }
+    sim <- simulateResiduals(m, n = 1000, seed = 1)
+    
+    op <- par(mfrow = c(3, 2), oma = c(0, 0, 3, 0))
+    plotQQunif(sim)                                   # QQ vs uniform
+    plotResiduals(sim)                                # vs predicted
+    hist(sim$scaledResiduals, breaks = 20,
+         main = "Residual histogram (should be ~flat)", xlab = "Scaled residuals")
+    for (g in intersect(c("Salt", "Biochar", "Block"), names(d)))
+      plotResiduals(sim, form = d[[g]], main = paste("Residuals by", g), xlab = g)
+    
+    ks <- testUniformity(sim, plot = FALSE)$p.value
+    dp <- testDispersion(sim, plot = FALSE)$p.value
+    mtext(sprintf("%s | %s | uniformity p = %.3g, dispersion p = %.3g", sp, resp, ks, dp),
+          outer = TRUE, font = 2)
+    par(op)
+ 
   }
 }
+pdf(file.path(table_dir, "lf_sim_residuals.pdf"), width = 8.5, height = 11)
 
-anova_tbl_lf <- do.call(rbind, lapply(names(lf_models), function(sp) {
-  do.call(rbind, lapply(names(lf_models[[sp]]), function(v) {
-    a <- as.data.frame(anova(lf_models[[sp]][[v]], type = 3))
-    a$Term    <- rownames(a)
-    a$Species <- sp
-    a$Trait   <- v
-    a
-  }))
-}))
-rownames(anova_tbl_lf) <- NULL
+dev.off()
 
-# formatted copy for display/export; numeric Pr(>F) is kept for filtering
-anova_tbl_lf$'Pr(>F)' <- ifelse(is.na(anova_tbl_lf$`Pr(>F)`),
-                                  NA_character_,
-                                  formatC(anova_tbl_lf$`Pr(>F)`, format = "f", digits = 9))
+### 4.3 LICOR model####
+# (b) LICOR: one model, both dates, Date as a fixed effect
+licor_models <- list()
+
+
+for (sp in names(species_list)) {
+  tryCatch({
+    d <- species_list[[sp]] |>
+      dplyr::select(ID, Block, Salt, Biochar, all_of(lic_vars)) |>
+      tidyr::pivot_longer(all_of(lic_vars), names_to = "Date", values_to = "LICOR") |>
+      filter(!is.na(LICOR), LICOR > 0) |>
+      mutate(Date  = factor(Date),
+             ID    = droplevels(factor(ID)),
+             Block = droplevels(factor(Block)))
+    
+    m <- lmer(LICOR ~ Salt * Biochar + Date + (1 | Block) + (1 | ID),
+              data = d, REML = TRUE)
+    licor_models[[sp]][["LICOR"]] <- m
+    
+    cat("\n==================================\n")
+    cat(sp, "Stomatal conductance",
+        if (isSingular(m)) "| SINGULAR FIT" else "", "\n")
+    cat("==================================\n")
+    
+    a <- anova(m, type = 3)
+    p <- a[["Pr(>F)"]]; names(p) <- rownames(a)
+    is_sig <- function(term) isTRUE(unname(p[term]) < alpha)
+    
+    if (any(sapply(c("Salt", "Biochar", "Salt:Biochar"), is_sig))) {
+      print(a)
+      if (is_sig("Salt"))         show_emm(m, ~ Salt,    "Salt")
+      if (is_sig("Biochar"))      show_emm(m, ~ Biochar, "Biochar")
+      if (is_sig("Salt:Biochar")) {
+        show_emm(m, ~ Salt | Biochar, "Salt | Biochar")
+        show_emm(m, ~ Biochar | Salt, "Biochar | Salt")
+      }
+    } else cat("(no term significant at p <", alpha, ")\n")
+    
+  }, error = function(e) {
+    cat("FAILED:", sp, "| LICOR -", conditionMessage(e), "\n")
+    failed[[length(failed) + 1]] <<- data.frame(
+      Species = sp, Trait = "LICOR", Error = conditionMessage(e))
+  })
+}
+
+
+do.call(rbind, failed) 
+# which species/trait combos didn't fit
+alpha <- 0.1
+
+###4.4 Licor residuals####
+
+graphics.off()
+pdf("licor_residuals.pdf", width = 8.5, height = 11)
+
+for (sp in names(licor_models)) {
+  m <- licor_models[[sp]][["LICOR"]]
+  if (is.null(m)) next
+  
+  d <- model.frame(m)
+  d$fit  <- fitted(m)
+  d$sres <- resid(m, scaled = TRUE)
+  
+  op <- par(mfrow = c(3, 2), oma = c(0, 0, 3, 0))
+  plot(d$fit, d$sres, xlab = "Fitted", ylab = "Scaled residuals",
+       main = "Residuals vs fitted"); abline(h = 0, lty = 2)
+  qqnorm(d$sres, main = "Normal Q-Q"); qqline(d$sres)
+  hist(d$sres, breaks = 20, main = "Residual histogram", xlab = "Scaled residuals")
+  for (g in intersect(c("Salt", "Biochar", "Block"), names(d)))
+    boxplot(split(d$sres, d[[g]]), main = paste("Residuals by", g),
+            xlab = g, ylab = "Scaled residuals")
+  sw <- tryCatch(shapiro.test(d$sres), error = function(e) NULL)
+  mtext(if (is.null(sw)) sprintf("%s | Shapiro-Wilk n/a", sp)
+        else sprintf("%s | Shapiro-Wilk W = %.3f, p = %.3g", sp, sw$statistic, sw$p.value),
+        outer = TRUE, font = 2)
+  par(op)
+}
+dev.off()
+
 ##5. Tree health####
 
 #Aligned Rank Transformation to treat ordinal data for anova.
