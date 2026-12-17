@@ -43,19 +43,18 @@ treepot <- treepot |>
   )
 
 ## Simplifying certain scales
-treepot$leaf_burns<-as.integer(treepot$leaf.burns...leaves.on.tree>0)
-treepot$discolored<-as.integer(treepot$X..discolored>0)
+  treepot$discolored<-as.integer(treepot$X..discolored>0)
 treepot$missing_crown<-as.integer(treepot$X..crown.missing>0)
 
 
 #tree health compact spring and summer into integers. season is not a main question we just want to have data if these things were seen
-treepot$branch_break <- ifelse(treepot$Bris_cl0.5spring > 0 | treepot$Bris_cl0.5summer2 > 0, 1, 0)
-treepot$nutr_def <- ifelse(treepot$Carence_cl0.4summer > 0 | treepot$Carence_cl_0.3_spring > 0, 1, 0)
-treepot$defoliation <- ifelse(treepot$Defoliation_cl_0.4spring > 0 | treepot$Defoliation_cl0.4summer3 > 0, 1, 0)
-treepot$frost_tips <- ifelse(treepot$Gelure_cl0.4spring > 0, 1, 0)
-treepot$frost_cracks <- ifelse(treepot$Gelivures_cl.0.4spring > 0, 1, 0)
-treepot$infection <- ifelse(treepot$Infection_cl0.4summer > 0 | treepot$Infection_cl_0.3_spring > 0, 1, 0)
-treepot$gen_state <- ifelse(treepot$etat_general_cl0.4summer > 0 | treepot$Etat_general_cl_0.4_spring > 0, 1, 0)
+treepot$branch_break01 <- ifelse(treepot$Bris_cl0.5spring > 0 | treepot$Bris_cl0.5summer2 > 0, 1, 0)
+treepot$nutr_def01 <- ifelse(treepot$Carence_cl0.4summer > 0 | treepot$Carence_cl_0.3_spring > 0, 1, 0)
+treepot$defoliation01 <- ifelse(treepot$Defoliation_cl_0.4spring > 0 | treepot$Defoliation_cl0.4summer3 > 0, 1, 0)
+treepot$frost_tips01 <- ifelse(treepot$Gelure_cl0.4spring > 0, 1, 0)
+treepot$frost_cracks01 <- ifelse(treepot$Gelivures_cl.0.4spring > 0, 1, 0)
+treepot$infection01 <- ifelse(treepot$Infection_cl0.4summer > 0 | treepot$Infection_cl_0.3_spring > 0, 1, 0)
+treepot$gen_state01 <- ifelse(treepot$etat_general_cl0.4summer > 0 | treepot$Etat_general_cl_0.4_spring > 0, 1, 0)
 ## Growth traits
 
 ##ID vars
@@ -76,17 +75,20 @@ treepot |>
   summarise(across(all_of(V_chem), ~ sum(!is.na(.x)))) |>
   print()
     #note nitrogen is an incomplete dataset, because we were unable to collect enough leaves for some species. 
-#Leaf condition vars
-V_lc<-c("Licor.Aug.07","Licor.July.27","LICOR.Avg", "leaf_burns", "discolored", "missing_crown")
+#Licor
+V_licor <- c("Licor.July.27", "Licor.Aug.07")
+###4.1 Leaf condition model####
 
+#V_lc01<-c("leaf_burns", "discolored", "missing_crown")
+V_lc<-c("leaf.burns...leaves.on.tree","Leaf.burns...of.leaf.burned", "X..discolored","X..crown.missing")
 lc<-treepot |>
   group_by(Species.latin) |>
   summarise(across(all_of(V_lc), ~ sum(!is.na(.x))))
-  print(lc)
+print(lc)
   #one tree dead (Poplus deltoides, during season, and Gelditsia triacanthos has leaves to small to scan with LICOR)
 #tree condition ratings
-V_tc <- treepot |>
-  dplyr::select("branch_break", "nutr_def", "defoliation", "frost_tips", "frost_cracks", "infection", "gen_state") |>
+V_tc01 <- treepot |>
+  dplyr::select("branch_break01", "nutr_def01", "defoliation01", "frost_tips01", "frost_cracks01", "infection01", "gen_state01") |>
   names()
 tc<-treepot |>
   group_by(Species.latin) |>
